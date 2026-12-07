@@ -1,0 +1,67 @@
+'use strict';
+const $ = id => document.getElementById(id);
+let token = sessionStorage.getItem('desk_token') || '';
+let priorState = null;
+let observedBreak = false;
+let loading = false;
+const stateNames = {unknown:'Unknown', away:'Away', working:'Working', break_due:'Break due', break_detected:'Break detected'};
+function notify(message) { $('message').textContent = message; $('message').hidden = !message; }
+async function api(path, options = {}) {
+  const res = await fetch(path, {...options, headers: {'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', ...(options.headers || {})}});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+function setConnected(connected) { $('login').hidden = connected; $('dashboard').hidden = !connected; }
+function status(text, type = '') { $('connection').textContent = text; $('connection').className = `pill ${type}`; }
+function elapsed(seconds) { const m = Math.floor(seconds / 60); return `${Math.floor(m / 60)}h ${m % 60}m`; }
+function drawChart(readings) {
+  const canvas = $('chart'), ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height, left = 45, right = w - 20, top = 20, bottom = h - 35;
+  ctx.clearRect(0,0,w,h); ctx.strokeStyle = '#edf1ed'; ctx.lineWidth = 1;
+  for(let i=0;i<=4;i++){let y=top+(bottom-top)*i/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();}
+  if (!readings.length) { $('chart-note').textContent = 'Waiting for sensor data.'; return; }
+  const minT = readings[0].received_at, maxT = readings[readings.length-1].received_at, span = Math.max(1, maxT-minT);
+  const series = [{key:'distance_cm', color:'#4b8564'}, {key:'light', color:'#d5ad6a'}];
+  let notes=[];
+  for(const s of series){const values=readings.map(r=>r[s.key]).filter(v=>v!==null); if(!values.length)continue;const max=Math.max(...values,1);notes.push(`${s.key==='light'?'Light':'Distance'} scale: 0–${Math.ceil(max)}${s.key==='light'?'':' cm'}`);ctx.strokeStyle=s.color;ctx.lineWidth=3;ctx.beginPath();let started=false;for(const r of readings){if(r[s.key]===null){started=false;continue;}let x=left+(r.received_at-minT)/span*(right-left),y=bottom-r[s.key]/max*(bottom-top);if(!started){ctx.moveTo(x,y);started=true;}else ctx.lineTo(x,y);ctx.moveTo(x+3,y);ctx.arc(x,y,2,0,Math.PI*2);ctx.moveTo(x,y);}ctx.stroke();}
+  $('chart-note').textContent = notes.join(' · ') + ` · ${readings.length} samples (latest 1,000 maximum)`;
+}
+function render(data) {
+  const latest = data.latest;
+  const list = $('commands'); list.replaceChildren();
+  if (!data.commands.length) list.textContent='No commands yet.';
+  for (const c of data.commands) {const row=document.createElement('div');row.className='command-row';row.textContent=`${new Date(c.created_at*1000).toLocaleString()} · ${c.kind}: ${String(c.value)} · ${c.status}${c.result ? ' — '+c.result : ''}`;list.append(row);}
+  if (!latest) { status('Waiting for device'); drawChart([]); return; }
+  const age = Math.max(0,data.now-latest.received_at), live = age <= 30;
+  status(live ? 'Device online' : `Last seen ${age}s ago`, live ? 'live' : 'stale');
+  $('distance').textContent = latest.distance_cm == null ? '—' : `${latest.distance_cm} cm`;
+  $('motion').textContent = latest.motion == null ? '—' : latest.motion ? 'Detected' : 'None';
+  $('light').textContent = latest.light == null ? '—' : String(latest.light);
+  $('state').textContent = stateNames[latest.state] || 'Unknown';
+  $('session').textContent = `${elapsed(latest.work_seconds)} in current session · ${live?'live':'stale'}`;
+  for(const k of ['led','buzzer','servo']) $(`${k}-status`).textContent = `Reported: ${latest[k] ? (k==='servo'?'break':'on') : (k==='servo'?'work':'off')}`;
+  
+  if (live) {
+    let announcement = '';
+    if (priorState && priorState !== latest.state) {
+      if (latest.state === 'break_due') announcement = 'It is time to take a break.';
+      else if (latest.state === 'break_detected') { observedBreak = true; announcement = 'Break detected. Enjoy your break.'; }
+      else if (latest.state === 'working' && observedBreak) { observedBreak = false; announcement = 'Welcome back. Your break has ended.'; }
+    }
+    if (announcement && $('voice').checked && 'speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(announcement));
+    priorState = latest.state;
+  } else { priorState = null; observedBreak = false; }
+  drawChart(data.readings);
+  let transitions = 0; for(let i=1;i<data.readings.length;i++) if(data.readings[i].state === 'break_detected' && data.readings[i-1].state !== 'break_detected') transitions++;
+  const values = data.readings.map(r=>r.distance_cm).filter(v=>v!==null);
+  $('analysis').textContent = `${data.readings.length} samples · ${transitions} observed transitions to break detected · ${values.length ? `average distance ${(values.reduce((a,b)=>a+b,0)/values.length).toFixed(1)} cm` : 'no distance readings'}. Results cover only the samples shown and may miss events.`;
+}
+async function refresh(){if(!token||loading)return; loading=true;try{const data=await api(`/api/dashboard?hours=${$('hours').value}`);setConnected(true);notify('');render(data);}catch(e){status('Connection error','stale');notify(e.message);if(e.message==='Unauthorized'){document.dispatchEvent(new Event('desk-disconnect'));sessionStorage.removeItem('desk_token');token='';setConnected(false);alert('Invalid dashboard token.');}}finally{loading=false;}}
+async function command(kind,value){try{await api('/api/commands',{method:'POST',body:JSON.stringify({kind,value})});notify('Command queued. It is not complete until the device acknowledges it.');await refresh();}catch(e){notify(e.message);}}
+$('login-form').addEventListener('submit',e=>{e.preventDefault();token=$('token').value;sessionStorage.setItem('desk_token',token);$('token').value='';refresh();});
+$('logout').addEventListener('click',()=>{document.dispatchEvent(new Event('desk-disconnect'));token='';sessionStorage.removeItem('desk_token');priorState=null;observedBreak=false;setConnected(false);status('Not connected');});
+$('hours').addEventListener('change',refresh);
+document.querySelectorAll('[data-kind]').forEach(b=>b.addEventListener('click',()=>command(b.dataset.kind,b.dataset.value==='true')));
+$('interval-form').addEventListener('submit',e=>{e.preventDefault();command('interval_minutes',Number($('interval').value));});
+$('voice').addEventListener('change',()=>{if($('voice').checked && !('speechSynthesis' in window)) notify('Speech is not supported by this browser.');});
+setConnected(Boolean(token));if(token)refresh();setInterval(refresh,1000);
