@@ -15,7 +15,7 @@ async function api(path, options = {}) {
 }
 function setConnected(connected) { $('login').hidden = connected; $('dashboard').hidden = !connected; }
 function status(text, type = '') { $('connection').textContent = text; $('connection').className = `pill ${type}`; }
-function elapsed(seconds) { const m = Math.floor(seconds / 60); return `${Math.floor(m / 60)}h ${m % 60}m`; }
+function elapsed(seconds) { seconds = Math.max(0, Math.floor(seconds)); const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), sec = seconds % 60; return h ? `${h}h ${m}m ${sec}s` : `${m}m ${sec}s`; }
 function drawChart(readings) {
   const canvas = $('chart'), ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height, left = 45, right = w - 20, top = 20, bottom = h - 35;
   ctx.clearRect(0,0,w,h); ctx.strokeStyle = '#edf1ed'; ctx.lineWidth = 1;
@@ -39,7 +39,10 @@ function render(data) {
   $('motion').textContent = latest.motion == null ? '—' : latest.motion ? 'Detected' : 'None';
   $('light').textContent = latest.light == null ? '—' : String(latest.light);
   $('state').textContent = stateNames[latest.state] || 'Unknown';
-  $('session').textContent = `${elapsed(latest.work_seconds)} in current session · ${live?'live':'stale'}`;
+  const work = latest.work_interval_seconds == null ? `${elapsed(latest.work_seconds)} worked` : `Focus: ${elapsed(latest.work_seconds)} / ${elapsed(latest.work_interval_seconds)}`;
+  const inBreak = latest.state === 'break_due' || latest.state === 'break_detected';
+  const breakTime = latest.break_duration_seconds == null ? '' : inBreak ? ` · Break: ${elapsed(Math.max(0, latest.break_duration_seconds - latest.break_elapsed_seconds))} remaining` : ` · Break length: ${elapsed(latest.break_duration_seconds)}`;
+  $('session').textContent = `${work}${breakTime} · ${live ? 'last reading' : 'stale'}`;
   for(const k of ['led','buzzer','servo']) $(`${k}-status`).textContent = `Reported: ${latest[k] ? (k==='servo'?'break':'on') : (k==='servo'?'work':'off')}`;
   
   if (live) {

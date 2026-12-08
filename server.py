@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Smart Desk HTTP API. Standard library only; deploy behind an HTTPS proxy."""
 import hmac
 import json
 import math
@@ -39,6 +38,10 @@ def init_db():
           acknowledged_at INTEGER, result TEXT
         );
         ''')
+        columns = {r['name'] for r in db.execute('PRAGMA table_info(readings)')}
+        for name in ('work_interval_seconds', 'break_elapsed_seconds', 'break_duration_seconds'):
+            if name not in columns:
+                db.execute(f'ALTER TABLE readings ADD COLUMN {name} INTEGER')
 
 
 def numeric(v, lo, hi):
@@ -52,6 +55,12 @@ def validate_reading(d):
     if d.get('motion') not in (None, True, False) or (d.get('motion') is not None and not isinstance(d['motion'], bool)): return 'Invalid motion'
     if d.get('state') not in ('unknown', 'away', 'working', 'break_due', 'break_detected'): return 'Invalid state'
     if not isinstance(d.get('work_seconds'), int) or isinstance(d['work_seconds'], bool) or not 0 <= d['work_seconds'] <= 604800: return 'Invalid work_seconds'
+    for k in ('work_interval_seconds', 'break_elapsed_seconds', 'break_duration_seconds'):
+        v = d.get(k)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 604800):
+            return 'Invalid ' + k
+    if d.get('break_elapsed_seconds') is not None and d.get('break_duration_seconds') is not None and d['break_elapsed_seconds'] > d['break_duration_seconds']:
+        return 'Invalid break duration'
     for k in ('led', 'buzzer', 'servo'):
         if not isinstance(d.get(k), bool): return 'Invalid ' + k
     return None
@@ -138,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
             error = validate_reading(data)
             if error: return self.send_json(400, {'error': error})
             with connect() as db:
-                db.execute('INSERT INTO readings (received_at,distance_cm,motion,light,state,work_seconds,led,buzzer,servo) VALUES (?,?,?,?,?,?,?,?,?)', (int(time.time()), data.get('distance_cm'), data.get('motion'), data.get('light'), data['state'], data['work_seconds'], data['led'], data['buzzer'], data['servo']))
+                db.execute('INSERT INTO readings (received_at,distance_cm,motion,light,state,work_seconds,led,buzzer,servo,work_interval_seconds,break_elapsed_seconds,break_duration_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (int(time.time()), data.get('distance_cm'), data.get('motion'), data.get('light'), data['state'], data['work_seconds'], data['led'], data['buzzer'], data['servo'], data.get('work_interval_seconds'), data.get('break_elapsed_seconds'), data.get('break_duration_seconds')))
             return self.send_json(201, {'ok': True})
         if path == '/api/commands':
             error = validate_command(data)
