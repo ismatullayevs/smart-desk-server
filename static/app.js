@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let token = sessionStorage.getItem('desk_token') || '';
 let priorState = null;
 let observedBreak = false;
+let priorDistance = null;
 let loading = false;
 const stateNames = {unknown:'Unknown', away:'Away', working:'Working', break_due:'Break due', break_detected:'Break detected'};
 function notify(message) { $('message').textContent = message; $('message').hidden = !message; }
@@ -43,14 +44,40 @@ function render(data) {
   
   if (live) {
     let announcement = '';
-    if (priorState && priorState !== latest.state) {
-      if (latest.state === 'break_due') announcement = 'It is time to take a break.';
-      else if (latest.state === 'break_detected') { observedBreak = true; announcement = 'Break detected. Enjoy your break.'; }
-      else if (latest.state === 'working' && observedBreak) { observedBreak = false; announcement = 'Welcome back. Your break has ended.'; }
+    const state = latest.state;
+    const distance = latest.distance_cm;
+    const near = distance != null && distance >= 2 && distance <= 80;
+    const far = distance != null && distance > 80;
+    const wasNear = priorDistance != null && priorDistance >= 2 && priorDistance <= 80;
+    const wasFar = priorDistance != null && priorDistance > 80;
+    const inBreak = state === 'break_due' || state === 'break_detected';
+    const wasInBreak = priorState === 'break_due' || priorState === 'break_detected';
+    if (priorState) {
+      if (state === 'break_due' && !wasInBreak) {
+        observedBreak = true;
+        announcement = 'It is time to take a break.';
+      } else if (state === 'break_detected' && !wasInBreak) {
+        observedBreak = true;
+        announcement = 'Your break has started.';
+      } else if (state === 'break_detected' && priorState === 'break_due' && far) {
+        observedBreak = true;
+        announcement = 'Your break has started.';
+      } else if (inBreak && wasInBreak && near && wasFar) {
+        announcement = 'Break paused. Please stand up again.';
+      } else if (inBreak && wasInBreak && far && wasNear) {
+        announcement = 'Break resumed.';
+      } else if (state === 'away' && wasInBreak && observedBreak) {
+        observedBreak = false;
+        announcement = 'Your break has ended.';
+      } else if (state === 'working' && priorState !== 'working') {
+        observedBreak = false;
+        announcement = 'Focus time has started.';
+      }
     }
     if (announcement && $('voice').checked && 'speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(announcement));
-    priorState = latest.state;
-  } else { priorState = null; observedBreak = false; }
+    priorState = state;
+    priorDistance = distance;
+  } else { priorState = null; priorDistance = null; observedBreak = false; }
   drawChart(data.readings);
   let transitions = 0; for(let i=1;i<data.readings.length;i++) if(data.readings[i].state === 'break_detected' && data.readings[i-1].state !== 'break_detected') transitions++;
   const values = data.readings.map(r=>r.distance_cm).filter(v=>v!==null);
@@ -59,7 +86,7 @@ function render(data) {
 async function refresh(){if(!token||loading)return; loading=true;try{const data=await api(`/api/dashboard?hours=${$('hours').value}`);setConnected(true);notify('');render(data);}catch(e){status('Connection error','stale');notify(e.message);if(e.message==='Unauthorized'){document.dispatchEvent(new Event('desk-disconnect'));sessionStorage.removeItem('desk_token');token='';setConnected(false);alert('Invalid dashboard token.');}}finally{loading=false;}}
 async function command(kind,value){try{await api('/api/commands',{method:'POST',body:JSON.stringify({kind,value})});notify('Command queued. It is not complete until the device acknowledges it.');await refresh();}catch(e){notify(e.message);}}
 $('login-form').addEventListener('submit',e=>{e.preventDefault();token=$('token').value;sessionStorage.setItem('desk_token',token);$('token').value='';refresh();});
-$('logout').addEventListener('click',()=>{document.dispatchEvent(new Event('desk-disconnect'));token='';sessionStorage.removeItem('desk_token');priorState=null;observedBreak=false;setConnected(false);status('Not connected');});
+$('logout').addEventListener('click',()=>{document.dispatchEvent(new Event('desk-disconnect'));token='';sessionStorage.removeItem('desk_token');priorState=null;priorDistance=null;observedBreak=false;setConnected(false);status('Not connected');});
 $('hours').addEventListener('change',refresh);
 document.querySelectorAll('[data-kind]').forEach(b=>b.addEventListener('click',()=>command(b.dataset.kind,b.dataset.value==='true')));
 $('interval-form').addEventListener('submit',e=>{e.preventDefault();command('interval_minutes',Number($('interval').value));});
