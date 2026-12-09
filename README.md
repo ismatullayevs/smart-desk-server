@@ -1,7 +1,9 @@
-# Smart Desk Render deployment
+# Smart Desk server
 
-This folder contains only the dashboard server and static files. It contains no firmware configuration or Wi-Fi credentials.
+This folder contains the server and dashboard files for Render.
 
-Render Web Service settings: runtime Python; build command `python -m compileall -q .`; start command `python server.py`; environment variables `DESK_HOST=0.0.0.0`, `DESK_DASHBOARD_TOKEN` and `DESK_DEVICE_TOKEN` (two independent secret random values). Render sets PORT. No external Python packages are required.
+Run the server with: python server.py
 
-Free Render service storage is ephemeral; SQLite data can be lost on restart, redeploy or sleep. This prototype lacks production hardening. Hardware and HTTPS connectivity must be validated separately.
+The server needs DESK_HOST set to 0.0.0.0 and separate dashboard and device tokens in its environment settings. Render sets the port.
+
+Stored readings can be lost when a free Render service restarts or sleeps. Do not put tokens or Wi-Fi passwords in this folder.

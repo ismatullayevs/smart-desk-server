@@ -7,6 +7,22 @@ let priorDistance = null;
 let loading = false;
 const stateNames = {unknown:'Unknown', away:'Away', working:'Working', break_due:'Break due', break_detected:'Break detected'};
 function notify(message) { $('message').textContent = message; $('message').hidden = !message; }
+function speak(text) {
+  if (!text || !$('voice').checked || !('speechSynthesis' in window)) return;
+  try {
+    speechSynthesis.cancel();
+    speechSynthesis.resume();
+    speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  } catch (e) { /* speech must never break rendering */ }
+}
+function warmUpVoices() {
+  if (!('speechSynthesis' in window)) return;
+  try {
+    speechSynthesis.getVoices();
+    if (typeof speechSynthesis.onvoiceschanged !== 'undefined') speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
+  } catch (e) { /* ignore */ }
+}
+warmUpVoices();
 async function api(path, options = {}) {
   const res = await fetch(path, {...options, headers: {'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', ...(options.headers || {})}});
   const data = await res.json();
@@ -41,9 +57,29 @@ function render(data) {
   $('state').textContent = stateNames[latest.state] || 'Unknown';
   const work = latest.work_interval_seconds == null ? `${elapsed(latest.work_seconds)} worked` : `Focus: ${elapsed(latest.work_seconds)} / ${elapsed(latest.work_interval_seconds)}`;
   const inBreak = latest.state === 'break_due' || latest.state === 'break_detected';
-  const breakTime = latest.break_duration_seconds == null ? '' : inBreak ? ` · Break: ${elapsed(Math.max(0, latest.break_duration_seconds - latest.break_elapsed_seconds))} remaining` : ` · Break length: ${elapsed(latest.break_duration_seconds)}`;
+  const breakTime = latest.break_duration_seconds == null || latest.break_elapsed_seconds == null ? '' : inBreak ? ` · Break: ${elapsed(Math.max(0, latest.break_duration_seconds - latest.break_elapsed_seconds))} remaining` : ` · Break length: ${elapsed(latest.break_duration_seconds)}`;
   $('session').textContent = `${work}${breakTime} · ${live ? 'last reading' : 'stale'}`;
-  for(const k of ['led','buzzer','servo']) $(`${k}-status`).textContent = `Reported: ${latest[k] ? (k==='servo'?'break':'on') : (k==='servo'?'work':'off')}`;
+  for (const k of ['led', 'buzzer', 'servo']) {
+    const value = latest[k];
+    const known = live && (value === true || value === false || value === 0 || value === 1);
+    const on = value === true || value === 1;
+    let text = !known ? 'Status unavailable' : k === 'servo' ? `Commanded: ${on ? 'break' : 'work'}` : `Signal: ${on ? 'on' : 'off'}`;
+    if (known && k === 'buzzer' && (latest.buzzer_mode === 1 || latest.buzzer_mode === 2)) text = `Beeping; sampled signal ${on ? 'on' : 'off'}`;
+    if (known) text += ` · ${age}s ago`;
+    $(`${k}-status`).textContent = text;
+    document.querySelectorAll(`[data-kind="${k}"]`).forEach(button => {
+      button.setAttribute('aria-pressed', known && (button.dataset.value === String(on)) ? 'true' : 'false');
+    });
+  }
+  for (const [name, seconds] of [['focus', latest.work_interval_seconds], ['break', latest.break_duration_seconds]]) {
+    $(`${name}-duration-status`).textContent = live && Number.isInteger(seconds) ? `Current: ${elapsed(seconds)}` : 'Current: unavailable';
+    const form = $(`${name}-form`);
+    if (live && Number.isInteger(seconds) && !form.dataset.seeded) {
+      $(`${name}-minutes`).value = String(Math.floor(seconds / 60));
+      $(`${name}-seconds`).value = String(seconds % 60);
+      form.dataset.seeded = 'true';
+    }
+  }
   
   if (live) {
     let announcement = '';
@@ -62,7 +98,7 @@ function render(data) {
       } else if (state === 'break_detected' && !wasInBreak) {
         observedBreak = true;
         announcement = 'Your break has started.';
-      } else if (state === 'break_detected' && priorState === 'break_due' && far) {
+      } else if (state === 'break_detected' && priorState === 'break_due') {
         observedBreak = true;
         announcement = 'Your break has started.';
       } else if (inBreak && wasInBreak && near && wasFar) {
@@ -77,7 +113,8 @@ function render(data) {
         announcement = 'Focus time has started.';
       }
     }
-    if (announcement && $('voice').checked && 'speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(announcement));
+    if (announcement) speak(announcement);
+    else if (!priorState) observedBreak = inBreak;
     priorState = state;
     priorDistance = distance;
   } else { priorState = null; priorDistance = null; observedBreak = false; }
@@ -92,6 +129,22 @@ $('login-form').addEventListener('submit',e=>{e.preventDefault();token=$('token'
 $('logout').addEventListener('click',()=>{document.dispatchEvent(new Event('desk-disconnect'));token='';sessionStorage.removeItem('desk_token');priorState=null;priorDistance=null;observedBreak=false;setConnected(false);status('Not connected');});
 $('hours').addEventListener('change',refresh);
 document.querySelectorAll('[data-kind]').forEach(b=>b.addEventListener('click',()=>command(b.dataset.kind,b.dataset.value==='true')));
-$('interval-form').addEventListener('submit',e=>{e.preventDefault();command('interval_minutes',Number($('interval').value));});
-$('voice').addEventListener('change',()=>{if($('voice').checked && !('speechSynthesis' in window)) notify('Speech is not supported by this browser.');});
+for (const [name, kind] of [['focus', 'focus_seconds'], ['break', 'break_seconds']]) {
+  $(`${name}-form`).addEventListener('submit', e => {
+    e.preventDefault();
+    const minutes = Number($(`${name}-minutes`).value), seconds = Number($(`${name}-seconds`).value);
+    const total = minutes * 60 + seconds;
+    if (!Number.isInteger(minutes) || !Number.isInteger(seconds) || minutes < 0 || seconds < 0 || seconds > 59 || total < 1 || total > 10800) {
+      notify('Choose a duration between 1 second and 3 hours.');
+      return;
+    }
+    command(kind, total);
+  });
+}
+$('voice').addEventListener('change',()=>{
+  if (!$('voice').checked) { if ('speechSynthesis' in window) try { speechSynthesis.cancel(); } catch (e) {} return; }
+  if (!('speechSynthesis' in window)) { notify('Speech is not supported by this browser.'); return; }
+  warmUpVoices();
+  speak('Voice alerts on.');
+});
 setConnected(Boolean(token));if(token)refresh();setInterval(refresh,1000);

@@ -39,7 +39,7 @@ def init_db():
         );
         ''')
         columns = {r['name'] for r in db.execute('PRAGMA table_info(readings)')}
-        for name in ('work_interval_seconds', 'break_elapsed_seconds', 'break_duration_seconds'):
+        for name in ('work_interval_seconds', 'break_elapsed_seconds', 'break_duration_seconds', 'buzzer_mode'):
             if name not in columns:
                 db.execute(f'ALTER TABLE readings ADD COLUMN {name} INTEGER')
 
@@ -59,6 +59,7 @@ def validate_reading(d):
         v = d.get(k)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 604800):
             return 'Invalid ' + k
+    if d.get('buzzer_mode') is not None and (not isinstance(d['buzzer_mode'], int) or isinstance(d['buzzer_mode'], bool) or not 0 <= d['buzzer_mode'] <= 3): return 'Invalid buzzer_mode'
     if d.get('break_elapsed_seconds') is not None and d.get('break_duration_seconds') is not None and d['break_elapsed_seconds'] > d['break_duration_seconds']:
         return 'Invalid break duration'
     for k in ('led', 'buzzer', 'servo'):
@@ -71,6 +72,7 @@ def validate_command(d):
     kind, value = d.get('kind'), d.get('value')
     if kind in ('led', 'buzzer', 'servo') and isinstance(value, bool): return None
     if kind == 'interval_minutes' and isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 180: return None
+    if kind in ('focus_seconds', 'break_seconds') and isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 10800: return None
     if kind in ('snooze', 'acknowledge') and value is True: return None
     return 'Invalid command or value'
 
@@ -147,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
             error = validate_reading(data)
             if error: return self.send_json(400, {'error': error})
             with connect() as db:
-                db.execute('INSERT INTO readings (received_at,distance_cm,motion,light,state,work_seconds,led,buzzer,servo,work_interval_seconds,break_elapsed_seconds,break_duration_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (int(time.time()), data.get('distance_cm'), data.get('motion'), data.get('light'), data['state'], data['work_seconds'], data['led'], data['buzzer'], data['servo'], data.get('work_interval_seconds'), data.get('break_elapsed_seconds'), data.get('break_duration_seconds')))
+                db.execute('INSERT INTO readings (received_at,distance_cm,motion,light,state,work_seconds,led,buzzer,servo,work_interval_seconds,break_elapsed_seconds,break_duration_seconds,buzzer_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', (int(time.time()), data.get('distance_cm'), data.get('motion'), data.get('light'), data['state'], data['work_seconds'], data['led'], data['buzzer'], data['servo'], data.get('work_interval_seconds'), data.get('break_elapsed_seconds'), data.get('break_duration_seconds'), data.get('buzzer_mode')))
             return self.send_json(201, {'ok': True})
         if path == '/api/commands':
             error = validate_command(data)
